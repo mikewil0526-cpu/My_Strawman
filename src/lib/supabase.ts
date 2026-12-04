@@ -119,18 +119,26 @@ export interface SavedMessage {
 
 interface AiReplyResponse {
   reply: string;
+  model?: string;
+  provider?: string;
 }
 
 interface EdgeFunctionError {
   error: string;
 }
 
-interface ChatApiMessage {
+export interface ChatApiMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
-export async function getAiReply(history: ChatApiMessage[]): Promise<string> {
+export interface AiResult {
+  reply: string;
+  model?: string;
+  provider?: string;
+}
+
+export async function getAiReply(history: ChatApiMessage[], provider: string | null): Promise<AiResult> {
   const apiUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`;
   const headers = {
     Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
@@ -139,7 +147,7 @@ export async function getAiReply(history: ChatApiMessage[]): Promise<string> {
   const response = await fetch(apiUrl, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ messages: history }),
+    body: JSON.stringify({ messages: history, provider: provider ?? undefined }),
   });
 
   let body: unknown = null;
@@ -161,5 +169,6 @@ export async function getAiReply(history: ChatApiMessage[]): Promise<string> {
     throw new Error('Unexpected response from the AI service');
   }
 
-  return (body as AiReplyResponse).reply;
+  const r = body as AiReplyResponse;
+  return { reply: r.reply, model: r.model, provider: r.provider };
 }
