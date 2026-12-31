@@ -98,6 +98,24 @@ async function callGemini(apiKey: string, messages: ChatMessage[], model: string
   return { reply, model };
 }
 
+// Validate the caller against Supabase Auth and the private Orbit owner allowlist.
+async function authorizeOrbitOwner(req: Request): Promise<boolean> {
+  const authorization = req.headers.get("Authorization");
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!authorization?.startsWith("Bearer ") || !supabaseUrl || !anonKey) return false;
+  const userResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: authorization },
+  });
+  if (!userResponse.ok) return false;
+  const claimResponse = await fetch(`${supabaseUrl}/rest/v1/rpc/claim_orbit_data`, {
+    method: "POST",
+    headers: { apikey: anonKey, Authorization: authorization, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return claimResponse.ok;
+}
+
 // ---------- Handlers ----------
 
 function handleStatus(): Response {
@@ -228,6 +246,13 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    const authorized = await authorizeOrbitOwner(req);
+    if (!authorized) {
+      return new Response(
+        JSON.stringify({ error: "Sign-in with the authorized Orbit owner account is required." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
     const body = await req.json();
     if (body?.action === "status") return handleStatus();
     return await handleChat(body);
