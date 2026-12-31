@@ -305,9 +305,8 @@ export default function SettingsPage() {
               Every database table has row-level security enabled.
             </li>
             <li className="flex items-start gap-2">
-              <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600" />
-              Not yet implemented: user accounts, per-user isolation, local AI model runtime. This is a
-              single-tenant prototype — don't store sensitive personal data in it.
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              Owner sign-in and database row-level isolation are implemented. The local AI model runtime is still not implemented.
             </li>
           </ul>
         </Card>

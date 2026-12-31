@@ -98,6 +98,24 @@ async function callGemini(apiKey: string, messages: ChatMessage[], model: string
   return { reply, model };
 }
 
+// Validate the caller against Supabase Auth and the private Orbit owner allowlist.
+async function authorizeOrbitOwner(req: Request): Promise<boolean> {
+  const authorization = req.headers.get("Authorization");
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!authorization?.startsWith("Bearer ") || !supabaseUrl || !anonKey) return false;
+  const userResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: authorization },
+  });
+  if (!userResponse.ok) return false;
+  const claimResponse = await fetch(`${supabaseUrl}/rest/v1/rpc/claim_orbit_data`, {
+    method: "POST",
+    headers: { apikey: anonKey, Authorization: authorization, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  return claimResponse.ok;
+}
+
 // ---------- Handlers ----------
 
 function handleStatus(): Response {
@@ -113,17 +131,62 @@ function handleStatus(): Response {
   );
 }
 
-async function handleChat(req: Request): Promise<Response> {
-  const body = await req.json();
-  const messages: ChatMessage[] | null = Array.isArray(body?.messages) ? body.messages : null;
-  if (!messages || messages.length === 0) {
+async function handleChat(body: unknown): Promise<Response> {
+  const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  const rawMessages = payload.messages;
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
     return new Response(
-      JSON.stringify({ error: "messages array is required" }),
+      JSON.stringify({ error: "messages must be a non-empty array" }),
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
 
-  const provider = typeof body?.provider === "string" ? body.provider : "openai";
+  // Bound request size and validate roles before forwarding user-controlled data
+  // to a paid provider. Keep the accepted format intentionally narrow.
+  if (rawMessages.length > 51) {
+    return new Response(
+      JSON.stringify({ error: "Conversation is too long. Send the most recent 50 messages." }),
+      { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+  let totalCharacters = 0;
+  const messages: ChatMessage[] = [];
+  for (const item of rawMessages) {
+    if (!item || typeof item !== "object") {
+      return new Response(
+        JSON.stringify({ error: "Each message must be an object with a valid role and text content." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    const message = item as Record<string, unknown>;
+    if (!["system", "user", "assistant"].includes(String(message.role)) ||
+        typeof message.content !== "string" ||
+        message.content.length === 0 ||
+        message.content.length > 20000) {
+      return new Response(
+        JSON.stringify({ error: "Message roles must be system, user, or assistant, and content must contain 1–20,000 characters." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    totalCharacters += message.content.length;
+    messages.push({ role: message.role as ChatMessage["role"], content: message.content });
+  }
+  if (totalCharacters > 100000) {
+    return new Response(
+      JSON.stringify({ error: "Conversation payload is too large. Reduce the message history and try again." }),
+      { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+
+  const requestedProvider = payload.provider;
+  if (requestedProvider !== undefined &&
+      !["openai", "anthropic", "google"].includes(String(requestedProvider))) {
+    return new Response(
+      JSON.stringify({ error: "Unsupported AI provider. Choose OpenAI, Anthropic, or Google Gemini." }),
+      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+  const provider = typeof requestedProvider === "string" ? requestedProvider : "openai";
   const withSys = withSystem(messages);
 
   try {
@@ -183,9 +246,16 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    const authorized = await authorizeOrbitOwner(req);
+    if (!authorized) {
+      return new Response(
+        JSON.stringify({ error: "Sign-in with the authorized Orbit owner account is required." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
     const body = await req.json();
     if (body?.action === "status") return handleStatus();
-    return await handleChat(req);
+    return await handleChat(body);
   } catch (err) {
     console.error("chat function error:", err);
     return new Response(

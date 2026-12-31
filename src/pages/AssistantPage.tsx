@@ -134,10 +134,17 @@ export default function AssistantPage() {
 
   const enabledMemory = useRef<MemoryItem[]>([]);
   useEffect(() => {
-    supabase.from('memory_items').select('*').eq('enabled', true).then(({ data }) => {
-      enabledMemory.current = (data ?? []) as MemoryItem[];
+    // Offline mode must not read cloud memory or make background Supabase requests.
+    if (effective === 'offline') {
+      enabledMemory.current = [];
+      return;
+    }
+    let cancelled = false;
+    supabase.from('memory_items').select('*').eq('enabled', true).then(({ data, error: memoryError }) => {
+      if (!cancelled) enabledMemory.current = memoryError ? [] : ((data ?? []) as MemoryItem[]);
     });
-  }, [messages.length]);
+    return () => { cancelled = true; };
+  }, [messages.length, effective]);
 
   const openConversation = useCallback(async (item: ConvListItem) => {
     setActiveId(item.id);
@@ -297,12 +304,25 @@ export default function AssistantPage() {
 
       try {
         let convId = activeId;
-        let isLocal = activeIsLocal || effective === 'offline';
+        let isLocal = effective === 'offline' || activeIsLocal;
         let priorHistory: UiMessage[] = [];
 
-        if (!convId) {
+        // If the user switches an open cloud conversation to Offline, fork the
+        // visible history into a new local conversation before accepting input.
+        // Never continue writing to the cloud just because the active thread began online.
+        if (!convId || (effective === 'offline' && !activeIsLocal)) {
           if (isLocal) {
-            convId = createLocalConversation(generateTitle(text)).id;
+            const firstUserMessage = messages.find((m) => m.role === 'user');
+            const localConversation = createLocalConversation(
+              generateTitle(firstUserMessage?.content ?? text),
+            );
+            convId = localConversation.id;
+            if (effective === 'offline' && !activeIsLocal) {
+              priorHistory = messages;
+              for (const message of messages) {
+                appendLocalMessage(convId, { role: message.role, content: message.content });
+              }
+            }
           } else {
             const { data, error: err } = await supabase
               .from('conversations')
@@ -329,10 +349,13 @@ export default function AssistantPage() {
         }
 
         if (effective === 'offline') {
-          // Honest offline behavior: no local model runtime exists yet.
-          throw new Error(
-            'You are offline and no local AI model is installed yet. Your message is saved locally and will be here when you reconnect — but generating an AI answer offline requires a local model runtime, which is not part of this build yet.',
+          // Honest offline behavior: save locally, do not call cloud AI, and
+          // keep the submitted message visible. Local inference is not installed yet.
+          setError(
+            'Your message is saved on this device. Offline AI replies are not available yet because a local model has not been installed.',
           );
+          loadConversations();
+          return;
         }
 
         const result = await runCompletion([...priorHistory, userMsg]);
