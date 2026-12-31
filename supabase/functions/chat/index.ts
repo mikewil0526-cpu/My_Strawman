@@ -113,17 +113,62 @@ function handleStatus(): Response {
   );
 }
 
-async function handleChat(req: Request): Promise<Response> {
-  const body = await req.json();
-  const messages: ChatMessage[] | null = Array.isArray(body?.messages) ? body.messages : null;
-  if (!messages || messages.length === 0) {
+async function handleChat(body: unknown): Promise<Response> {
+  const payload = body && typeof body === "object" ? body as Record<string, unknown> : {};
+  const rawMessages = payload.messages;
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
     return new Response(
-      JSON.stringify({ error: "messages array is required" }),
+      JSON.stringify({ error: "messages must be a non-empty array" }),
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
 
-  const provider = typeof body?.provider === "string" ? body.provider : "openai";
+  // Bound request size and validate roles before forwarding user-controlled data
+  // to a paid provider. Keep the accepted format intentionally narrow.
+  if (rawMessages.length > 51) {
+    return new Response(
+      JSON.stringify({ error: "Conversation is too long. Send the most recent 50 messages." }),
+      { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+  let totalCharacters = 0;
+  const messages: ChatMessage[] = [];
+  for (const item of rawMessages) {
+    if (!item || typeof item !== "object") {
+      return new Response(
+        JSON.stringify({ error: "Each message must be an object with a valid role and text content." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    const message = item as Record<string, unknown>;
+    if (!["system", "user", "assistant"].includes(String(message.role)) ||
+        typeof message.content !== "string" ||
+        message.content.length === 0 ||
+        message.content.length > 20000) {
+      return new Response(
+        JSON.stringify({ error: "Message roles must be system, user, or assistant, and content must contain 1–20,000 characters." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    totalCharacters += message.content.length;
+    messages.push({ role: message.role as ChatMessage["role"], content: message.content });
+  }
+  if (totalCharacters > 100000) {
+    return new Response(
+      JSON.stringify({ error: "Conversation payload is too large. Reduce the message history and try again." }),
+      { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+
+  const requestedProvider = payload.provider;
+  if (requestedProvider !== undefined &&
+      !["openai", "anthropic", "google"].includes(String(requestedProvider))) {
+    return new Response(
+      JSON.stringify({ error: "Unsupported AI provider. Choose OpenAI, Anthropic, or Google Gemini." }),
+      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+  }
+  const provider = typeof requestedProvider === "string" ? requestedProvider : "openai";
   const withSys = withSystem(messages);
 
   try {
@@ -185,7 +230,7 @@ Deno.serve(async (req: Request) => {
   try {
     const body = await req.json();
     if (body?.action === "status") return handleStatus();
-    return await handleChat(req);
+    return await handleChat(body);
   } catch (err) {
     console.error("chat function error:", err);
     return new Response(
