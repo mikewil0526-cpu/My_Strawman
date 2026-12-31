@@ -140,8 +140,11 @@ export interface AiResult {
 
 export async function getAiReply(history: ChatApiMessage[], provider: string | null): Promise<AiResult> {
   const apiUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`;
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) throw new Error('Sign in is required before using online AI.');
   const headers = {
-    Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+    Authorization: `Bearer ${session.access_token}`,
+    apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
     'Content-Type': 'application/json',
   };
   const response = await fetch(apiUrl, {
