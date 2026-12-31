@@ -28,21 +28,21 @@ GRANT EXECUTE ON FUNCTION orbit_private.is_orbit_owner() TO authenticated;
 
 DO $$
 DECLARE
-  table_name text;
-  policy_name text;
+  v_table_name text;
+  v_policy_name text;
   tables text[] := ARRAY['conversations','messages','memory_items','automations','automation_runs','research_topics','research_sources','research_notes','creative_projects','business_items','saved_messages'];
 BEGIN
-  FOREACH table_name IN ARRAY tables LOOP
-    EXECUTE format('ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS owner_id uuid REFERENCES auth.users(id)', table_name);
-    EXECUTE format('ALTER TABLE public.%I ALTER COLUMN owner_id SET DEFAULT auth.uid()', table_name);
-    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon', table_name);
-    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated', table_name);
-    FOR policy_name IN SELECT policyname FROM pg_policies WHERE schemaname='public' AND tablename=table_name LOOP
-      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', policy_name, table_name);
+  FOREACH v_table_name IN ARRAY tables LOOP
+    EXECUTE format('ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS owner_id uuid REFERENCES auth.users(id)', v_table_name);
+    EXECUTE format('ALTER TABLE public.%I ALTER COLUMN owner_id SET DEFAULT auth.uid()', v_table_name);
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon', v_table_name);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated', v_table_name);
+    FOR v_policy_name IN SELECT policyname FROM pg_policies WHERE schemaname='public' AND tablename=v_table_name LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', v_policy_name, v_table_name);
     END LOOP;
     EXECUTE format(
       'CREATE POLICY orbit_owner_only ON public.%I FOR ALL TO authenticated USING (owner_id = auth.uid() AND orbit_private.is_orbit_owner()) WITH CHECK (owner_id = auth.uid() AND orbit_private.is_orbit_owner())',
-      table_name
+      v_table_name
     );
   END LOOP;
 END $$;
